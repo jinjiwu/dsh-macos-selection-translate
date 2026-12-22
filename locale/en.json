@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Selection translate (macOS / Windows)",
+    "description": "Translate selected text in any macOS or Windows app and read English aloud in the native translation window with DeepSeek speech or the local system voice. macOS reads selections through accessibility with a clipboard fallback; Windows uses a global mouse hook and the clipboard. Translation uses DSH's DeepSeek model with a host translator fallback. DeepSeek speech uses your account sign-in or API key and is billed per character; local system speech is free and stays on the device. DSH must be running; selected text is sent to the translation service and, when DeepSeek speech is chosen, to the DeepSeek speech endpoint."
+  }
+}

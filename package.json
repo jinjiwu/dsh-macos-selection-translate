@@ -1,0 +1,31 @@
+{
+  "name": "@local/dsh-macos-selection-translate",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "description": "Translate selected text in macOS and Windows apps through DSH, and read English aloud with DeepSeek or the system speech service.",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "macos/app/main.swift",
+    "macos/*.sh",
+    "windows/app/Program.cs",
+    "windows/DSHSelectionTranslate.exe",
+    "windows/DSHSelectionTranslate.exe.config",
+    "windows/*.ps1",
+    "windows/*.mjs",
+    "icon.svg",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

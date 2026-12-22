@@ -1,0 +1,9 @@
+- insert:
+    - id: macos-selection-translate
+      name: '@local/dsh-macos-selection-translate'
+      config:
+        modelProvider: deepseek-account
+        model: deepseek-flash
+        reasoningEffort: low
+        targetLanguage: auto
+        ttsVoice: stella

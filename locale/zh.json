@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "划词翻译（macOS / Windows）",
+    "description": "在 macOS 或 Windows 的任意 App 里选中文字即可翻译，并在原生翻译窗口里用 DeepSeek 语音或系统语音朗读英文。macOS 使用辅助功能/剪贴板读取选区，Windows 使用全局鼠标监听与剪贴板读取选区。译文由 DSH 的 DeepSeek 模型生成（失败可回退到宿主翻译服务）。DeepSeek 语音使用账号登录或 API Key，按字符计费；也可以选用本地系统语音，不联网、不收费。需要 DSH 保持运行；选中文字会发给翻译服务，选择 DeepSeek 语音时会发给 DeepSeek 语音接口。"
+  }
+}
