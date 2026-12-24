@@ -1,6 +1,6 @@
 # 划词翻译（DSH bundle · macOS / Windows）
 
-在任意 macOS 或 Windows App 里选中文字 → 选区旁浮出「译」按钮 → 点开原生翻译窗口。译文由 DSH 调用 DeepSeek 模型（`deepseek-flash`，`reasoningEffort: low`）生成。
+在支持的 macOS 或 Windows App 里选中文字，可以直接在鼠标附近弹出译文，也可以先显示「译」按钮再点开。译文由 DSH 调用 DeepSeek 模型（`deepseek-flash`，`reasoningEffort: low`）生成。
 
 翻译窗口新增了 **朗读** 按钮，可以把英文读出来：语音来源可选 **DeepSeek 语音**（DeepSeek 账户或 API Key，按字符计费），也可以选 **系统语音**（macOS `AVSpeechSynthesizer` / Windows `System.Speech`，本地、免费）。
 
@@ -40,10 +40,9 @@ Windows 10/11 一般已自带所需组件（.NET Framework 4.x、WinForms 和 `S
 
 ## 使用
 
-1. 在任意 App 里选中文字（≥ 2 个字符）。macOS 用辅助功能读选区、失败时回退剪贴板；Windows 使用全局鼠标监听，配合 `Ctrl+C` 读选区。
-2. 选区附近浮出圆形「译」按钮（macOS 在选区右下角，Windows 在鼠标附近）。
-3. 点「译」打开翻译窗口：译文、目标语言、**朗读语音来源**、**朗读**、复制。
-4. 默认模式是 **点击图标**：先浮出「译」按钮，点它才翻译。可切换为 **划词即译**：选中文字立刻翻译并弹出窗口。macOS 菜单栏的「译」菜单、Windows 托盘菜单里也有同一个开关。
+1. 在支持的 App 里选中文字（≥ 2 个字符）。macOS 用辅助功能读选区、失败时回退剪贴板；Windows 支持鼠标拖选或双击，松开后用 `Ctrl+C` 读取选区。
+2. **划词即译**：取得选区后立即弹出翻译界面并显示进度，不必点击图标。**点击图标**（新安装默认）：先显示「译」按钮，点击后才提交翻译。可在 macOS 菜单栏或 Windows 系统托盘的「译」菜单切换。
+3. Windows 显示鼠标旁的无边框置顶浮窗，弹出时不抢焦点；点浮窗外或右上角 `×` 关闭。浮窗仍可选择目标语言、复制和朗读。
 
 目标语言默认「自动」：中文选区译成英文，其他语言译成简体中文；也可以固定成简体中文 / English / 日本語 / 한국어。
 
@@ -103,7 +102,7 @@ Windows 助手会把偏好（模式、目标语言、朗读语音来源）存到
 ## 限制
 
 - **macOS**：需要辅助功能权限；未授权时选中文字不会出现图标（菜单栏「译 → 检查辅助功能权限…」可重新授权）。助手由 DSH 直接启动，通常会继承 DSH 的辅助功能授权，**重新编译后一般不需要单独重新勾选**；如果你单独用 `open` 启动过旧版助手，历史 TCC 记录可能仍要求对那个 ad-hoc 签名重新授权。只有通过 Accessibility 暴露选区的 App 才读得到；终端类通常读不到。
-- **Windows**：Windows 读取选区依赖模拟 `Ctrl+C`：拖动选择或双击单词会触发，读取后会把剪贴板恢复为原来的文本（只恢复文本内容，其他格式可能丢失）。为避免误发 `Ctrl+C` 中断命令，Windows Terminal、`cmd`、PowerShell 等终端进程会被跳过；不支持复制选区的 App 也读不到。Windows 助手未签名，若系统弹出 SmartScreen 提示，选择“仍要运行”即可（这是本机源码编译的 exe）。
+- **Windows**：读取选区依赖模拟 `Ctrl+C`。剪贴板原来有文本时会尽量恢复原文本，图片和富文本格式等不保证保留。为避免误发 `Ctrl+C` 中断命令，Windows Terminal、`cmd`、PowerShell 等终端进程会被跳过；不支持复制选区的 App 也读不到。Windows 助手未签名，若系统弹出 SmartScreen 提示，选择“仍要运行”即可（这是本机源码编译的 exe）。
 - Windows 的本地语音来自 `System.Speech` 可见的 SAPI 语音；Windows 11 的新“讲述人/OneCore”自然音色不一定在列表里。
 - 选中的文字会发给 DeepSeek 做翻译（失败时发给 Bing）；**只有选择 DeepSeek 语音时**才会把要朗读的文字发给 DeepSeek 语音接口并产生费用。选择系统语音不会上传文字。选中的内容不落在 DSH 会话里。
 - 助手的生命周期由插件管理：插件启用时启动，**在插件面板里停用/卸载插件时退出**。另有看门狗兜底：DSH 崩溃/被强杀导致桥接失联约 30 秒后，自动结束残留助手。Windows 上没有 LaunchAgent / 服务，开机不会自行启动。

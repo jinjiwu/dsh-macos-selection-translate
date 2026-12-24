@@ -281,6 +281,15 @@ namespace DshSelectionTranslate
         }
 
         [StructLayout(LayoutKind.Sequential)]
+        public struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
         public struct MSLLHOOKSTRUCT
         {
             public POINT pt;
@@ -311,7 +320,38 @@ namespace DshSelectionTranslate
         public static extern uint GetClipboardSequenceNumber();
 
         [DllImport("user32.dll")]
-        public static extern IntPtr WindowFromPoint(POINT point);
+        public static extern IntPtr WindowFromPhysicalPoint(POINT point);
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmGetWindowAttribute(IntPtr window, uint attribute, out RECT value, int size);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetWindowRect(IntPtr window, out RECT value);
+
+        [DllImport("user32.dll")]
+        private static extern bool LogicalToPhysicalPointForPerMonitorDPI(IntPtr window, ref POINT point);
+
+        public const uint ShowTopmostWithoutActivation = 0x0001 | 0x0002 | 0x0010 | 0x0200 | 0x0040;
+        public static readonly IntPtr Topmost = new IntPtr(-1);
+
+        public static Rectangle PhysicalWindowBounds(IntPtr window)
+        {
+            const uint ExtendedFrameBounds = 9;
+            RECT rect;
+            if (DwmGetWindowAttribute(window, ExtendedFrameBounds, out rect, Marshal.SizeOf(typeof(RECT))) == 0 &&
+                rect.Left < rect.Right && rect.Top < rect.Bottom)
+                return Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
+
+            if (!GetWindowRect(window, out rect)) return Rectangle.Empty;
+            POINT topLeft = new POINT { X = rect.Left, Y = rect.Top };
+            POINT bottomRight = new POINT { X = rect.Right, Y = rect.Bottom };
+            if (!LogicalToPhysicalPointForPerMonitorDPI(window, ref topLeft) ||
+                !LogicalToPhysicalPointForPerMonitorDPI(window, ref bottomRight)) return Rectangle.Empty;
+            return Rectangle.FromLTRB(topLeft.X, topLeft.Y, bottomRight.X, bottomRight.Y);
+        }
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
 
         [DllImport("user32.dll")]
         public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
@@ -326,7 +366,9 @@ namespace DshSelectionTranslate
                 POINT point;
                 point.X = x;
                 point.Y = y;
-                IntPtr window = WindowFromPoint(point);
+                // WH_MOUSE_LL supplies physical screen coordinates. WindowFromPoint
+                // can interpret them as virtualized coordinates on scaled desktops.
+                IntPtr window = WindowFromPhysicalPoint(point);
                 if (window == IntPtr.Zero) return false;
                 uint pid;
                 GetWindowThreadProcessId(window, out pid);
@@ -521,20 +563,28 @@ namespace DshSelectionTranslate
         }
     }
 
-    internal static class SelectionCapture
+    internal sealed class SelectionCapture : IDisposable
     {
-        public static string CaptureCopy()
+        private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
+        private Action<string> complete;
+        private uint before;
+        private string previous;
+        private readonly Stopwatch elapsed = new Stopwatch();
+
+        public SelectionCapture()
         {
-            uint before = Native.GetClipboardSequenceNumber();
-            bool hadText = false;
-            string previous = null;
+            timer.Interval = 20;
+            timer.Tick += Poll;
+        }
+
+        public void Start(Action<string> callback)
+        {
+            if (timer.Enabled) return;
+            before = Native.GetClipboardSequenceNumber();
+            previous = null;
             try
             {
-                if (Clipboard.ContainsText())
-                {
-                    hadText = true;
-                    previous = Clipboard.GetText();
-                }
+                if (Clipboard.ContainsText()) previous = Clipboard.GetText();
             }
             catch
             {
@@ -546,33 +596,47 @@ namespace DshSelectionTranslate
             Native.keybd_event(Native.VK_C, 0, Native.KEYEVENTF_KEYUP, UIntPtr.Zero);
             Native.keybd_event(Native.VK_CONTROL, 0, Native.KEYEVENTF_KEYUP, UIntPtr.Zero);
 
-            bool changed = false;
-            string copied = null;
-            DateTime deadline = DateTime.UtcNow.AddMilliseconds(850);
-            while (DateTime.UtcNow < deadline)
-            {
-                if (Native.GetClipboardSequenceNumber() != before)
-                {
-                    changed = true;
-                    try
-                    {
-                        if (Clipboard.ContainsText()) copied = Clipboard.GetText();
-                    }
-                    catch
-                    {
-                        // read again on the next loop is useless; the clipboard is busy
-                    }
-                    break;
-                }
-                Thread.Sleep(20);
-            }
+            complete = callback;
+            elapsed.Restart();
+            timer.Start();
+        }
 
-            if (changed && hadText && previous != null)
+        private void Poll(object sender, EventArgs e)
+        {
+            uint sequence = Native.GetClipboardSequenceNumber();
+            string copied = null;
+            if (sequence != before)
             {
-                try { Clipboard.SetText(previous); }
-                catch { }
+                try
+                {
+                    if (Clipboard.ContainsText()) copied = Clipboard.GetText();
+                }
+                catch
+                {
+                    if (elapsed.ElapsedMilliseconds < 850) return;
+                }
+                if (!string.IsNullOrEmpty(copied) && previous != null && copied != previous && Native.GetClipboardSequenceNumber() == sequence)
+                {
+                    try { Clipboard.SetDataObject(previous, true, 0, 0); }
+                    catch { }
+                }
             }
-            return copied;
+            else if (elapsed.ElapsedMilliseconds < 850)
+            {
+                return;
+            }
+            timer.Stop();
+            Action<string> callback = complete;
+            complete = null;
+            previous = null;
+            callback(copied);
+        }
+
+        public bool IsPending { get { return timer.Enabled; } }
+
+        public void Dispose()
+        {
+            timer.Dispose();
         }
     }
 
@@ -617,7 +681,6 @@ namespace DshSelectionTranslate
     internal sealed class FloatingButtonForm : Form
     {
         public event EventHandler Clicked;
-        private bool hover;
 
         public FloatingButtonForm()
         {
@@ -626,24 +689,26 @@ namespace DshSelectionTranslate
             TopMost = true;
             StartPosition = FormStartPosition.Manual;
             Size = new Size(36, 36);
-            BackColor = Color.FromArgb(22, 119, 255);
-            Cursor = Cursors.Hand;
-            DoubleBuffered = true;
-            SetStyle(
-                ControlStyles.AllPaintingInWmPaint |
-                ControlStyles.UserPaint |
-                ControlStyles.OptimizedDoubleBuffer |
-                ControlStyles.SupportsTransparentBackColor,
-                true);
             Region = RoundedRegion(ClientRectangle, 11);
-            MouseEnter += delegate { hover = true; Invalidate(); };
-            MouseLeave += delegate { hover = false; Invalidate(); };
-            MouseUp += delegate(object sender, MouseEventArgs e)
+            Button translate = new Button();
+            translate.Text = "译";
+            translate.AccessibleName = "翻译选中文字";
+            translate.Dock = DockStyle.Fill;
+            translate.Margin = Padding.Empty;
+            translate.FlatStyle = FlatStyle.Flat;
+            translate.FlatAppearance.BorderSize = 0;
+            translate.FlatAppearance.MouseOverBackColor = Color.FromArgb(21, 101, 220);
+            translate.FlatAppearance.MouseDownBackColor = Color.FromArgb(17, 79, 172);
+            translate.BackColor = Color.FromArgb(22, 119, 255);
+            translate.ForeColor = Color.White;
+            translate.Font = new Font("Microsoft YaHei UI", 20F, FontStyle.Bold, GraphicsUnit.Pixel);
+            translate.Cursor = Cursors.Hand;
+            translate.Click += delegate
             {
-                if (e.Button != MouseButtons.Left || !ClientRectangle.Contains(e.Location)) return;
                 EventHandler handler = Clicked;
                 if (handler != null) handler(this, EventArgs.Empty);
             };
+            Controls.Add(translate);
         }
 
         protected override bool ShowWithoutActivation
@@ -671,23 +736,6 @@ namespace DshSelectionTranslate
             if (old != null) old.Dispose();
         }
 
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            base.OnPaint(e);
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using (SolidBrush brush = new SolidBrush(hover ? Color.FromArgb(21, 101, 220) : Color.FromArgb(22, 119, 255)))
-            {
-                e.Graphics.FillRectangle(brush, ClientRectangle);
-            }
-            using (Font font = new Font("Microsoft YaHei UI", 20F, FontStyle.Bold, GraphicsUnit.Pixel))
-            using (StringFormat format = new StringFormat())
-            {
-                format.Alignment = StringAlignment.Center;
-                format.LineAlignment = StringAlignment.Center;
-                e.Graphics.DrawString("译", font, Brushes.White, new RectangleF(0, 0, Width, Height), format);
-            }
-        }
-
         public void ShowNear(Point anchor)
         {
             Rectangle area = Screen.FromPoint(anchor).WorkingArea;
@@ -699,8 +747,20 @@ namespace DshSelectionTranslate
             y = Math.Max(area.Top + 6, Math.Min(y, area.Bottom - Height - 6));
             Location = new Point(x, y);
             Show();
-            TopMost = true;
-            BringToFront();
+            Native.SetWindowPos(Handle, Native.Topmost, 0, 0, 0, 0, Native.ShowTopmostWithoutActivation);
+            Log.Write("manual trigger visible=" + Visible + " bounds=" + Native.PhysicalWindowBounds(Handle));
+        }
+
+        public bool ContainsPhysicalPoint(Point point)
+        {
+            if (!Visible || !IsHandleCreated) return false;
+            Rectangle area = Native.PhysicalWindowBounds(Handle);
+            if (!area.Contains(point)) return false;
+            // A rounded corner is transparent: only the visible part is clickable.
+            int insetX = Math.Max(1, area.Width / 8);
+            int insetY = Math.Max(1, area.Height / 8);
+            return (point.X >= area.Left + insetX && point.X < area.Right - insetX) ||
+                   (point.Y >= area.Top + insetY && point.Y < area.Bottom - insetY);
         }
 
         private static Region RoundedRegion(Rectangle bounds, int radius)
@@ -744,6 +804,7 @@ namespace DshSelectionTranslate
         private readonly ComboBox engineCombo = new ComboBox();
         private readonly Button copyButton = new Button();
         private readonly Button speakButton = new Button();
+        private readonly Button dismissButton = new Button();
 
         private string currentSource = "";
         private string lastTranslationLanguage;
@@ -757,54 +818,87 @@ namespace DshSelectionTranslate
 
         public bool AllowClose;
 
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams parameters = base.CreateParams;
+                parameters.ExStyle |= 0x00000080; // WS_EX_TOOLWINDOW
+                parameters.ClassStyle |= 0x00020000; // CS_DROPSHADOW
+                return parameters;
+            }
+        }
+
         public TranslationForm()
         {
             Text = "DSH 翻译";
             StartPosition = FormStartPosition.Manual;
+            FormBorderStyle = FormBorderStyle.None;
             TopMost = true;
             ShowInTaskbar = false;
             MinimizeBox = false;
             MaximizeBox = false;
             KeyPreview = true;
             Font = new Font("Microsoft YaHei UI", 9F);
-            ClientSize = new Size(520, 320);
-            MinimumSize = new Size(420, 280);
+            BackColor = SystemColors.Window;
+            ClientSize = new Size(420, 232);
             try { Icon = AppIcon.Get(); } catch { }
+
+            Label title = new Label();
+            title.Text = "划词翻译";
+            title.Font = new Font(Font, FontStyle.Bold);
+            title.Location = new Point(12, 9);
+            title.Size = new Size(80, 26);
+            title.TextAlign = ContentAlignment.MiddleLeft;
+
+            dismissButton.Text = "×";
+            dismissButton.AccessibleName = "关闭翻译浮窗";
+            dismissButton.Location = new Point(380, 9);
+            dismissButton.Size = new Size(28, 26);
+            dismissButton.FlatStyle = FlatStyle.Flat;
+            dismissButton.FlatAppearance.BorderSize = 0;
+            dismissButton.Click += delegate { Dismiss(); };
 
             modeCombo.DropDownStyle = ComboBoxStyle.DropDownList;
             modeCombo.Items.Add("划词即译");
             modeCombo.Items.Add("点击图标");
-            modeCombo.Location = new Point(12, 10);
-            modeCombo.Size = new Size(122, 26);
+            modeCombo.AccessibleName = "触发方式";
+            modeCombo.Location = new Point(94, 10);
+            modeCombo.Size = new Size(100, 26);
 
             languageCombo.DropDownStyle = ComboBoxStyle.DropDownList;
-            languageCombo.Items.Add(new Choice("自动", "auto"));
+            languageCombo.Items.Add(new Choice("自动判断", "auto"));
             languageCombo.Items.Add(new Choice("简体中文", "zh-Hans"));
             languageCombo.Items.Add(new Choice("English", "en"));
             languageCombo.Items.Add(new Choice("日本語", "ja"));
             languageCombo.Items.Add(new Choice("한국어", "ko"));
-            languageCombo.Location = new Point(ClientSize.Width - 12 - 112, 10);
+            languageCombo.AccessibleName = "目标语言";
+            languageCombo.Location = new Point(262, 10);
             languageCombo.Size = new Size(112, 26);
 
             copyButton.Text = "复制";
-            copyButton.Location = new Point(languageCombo.Left - 8 - 62, 10);
+            copyButton.Enabled = false;
+            copyButton.Location = new Point(346, 191);
             copyButton.Size = new Size(62, 26);
 
             Label engineLabel = new Label();
             engineLabel.Text = "朗读语音";
             engineLabel.AutoSize = false;
-            engineLabel.Location = new Point(12, 46);
+            engineLabel.Location = new Point(12, 193);
             engineLabel.Size = new Size(62, 24);
             engineLabel.TextAlign = ContentAlignment.MiddleLeft;
 
             engineCombo.DropDownStyle = ComboBoxStyle.DropDownList;
             engineCombo.Items.Add(new Choice("DeepSeek 语音", "deepseek"));
             engineCombo.Items.Add(new Choice("系统语音", "system"));
-            engineCombo.Location = new Point(78, 44);
-            engineCombo.Size = new Size(150, 26);
+            engineCombo.AccessibleName = "朗读语音";
+            engineCombo.Location = new Point(78, 192);
+            engineCombo.Size = new Size(126, 26);
 
             speakButton.Text = "朗读";
-            speakButton.Location = new Point(ClientSize.Width - 12 - 78, 43);
+            speakButton.Location = new Point(260, 190);
             speakButton.Size = new Size(78, 28);
 
             resultBox.Multiline = true;
@@ -812,19 +906,23 @@ namespace DshSelectionTranslate
             resultBox.WordWrap = true;
             resultBox.ScrollBars = ScrollBars.Vertical;
             resultBox.BackColor = SystemColors.Window;
+            resultBox.AccessibleName = "译文";
+            resultBox.BorderStyle = BorderStyle.None;
             resultBox.HideSelection = false;
-            resultBox.Location = new Point(12, 82);
-            resultBox.Size = new Size(ClientSize.Width - 24, ClientSize.Height - 82 - 34);
+            resultBox.Location = new Point(12, 45);
+            resultBox.Size = new Size(ClientSize.Width - 24, 108);
             resultBox.Font = new Font("Microsoft YaHei UI", 10.5F);
 
             statusLabel.Text = "";
             statusLabel.AutoSize = false;
             statusLabel.AutoEllipsis = true;
             statusLabel.TextAlign = ContentAlignment.MiddleLeft;
-            statusLabel.Location = new Point(12, ClientSize.Height - 26);
+            statusLabel.Location = new Point(12, 159);
             statusLabel.Size = new Size(ClientSize.Width - 24, 18);
             statusLabel.ForeColor = SystemColors.GrayText;
 
+            Controls.Add(title);
+            Controls.Add(dismissButton);
             Controls.Add(modeCombo);
             Controls.Add(languageCombo);
             Controls.Add(copyButton);
@@ -833,15 +931,6 @@ namespace DshSelectionTranslate
             Controls.Add(speakButton);
             Controls.Add(resultBox);
             Controls.Add(statusLabel);
-
-            modeCombo.Anchor = AnchorStyles.Top | AnchorStyles.Left;
-            languageCombo.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            copyButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            engineLabel.Anchor = AnchorStyles.Top | AnchorStyles.Left;
-            engineCombo.Anchor = AnchorStyles.Top | AnchorStyles.Left;
-            speakButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            resultBox.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
-            statusLabel.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
 
             SyncFromPreferences();
             loading = false;
@@ -877,10 +966,25 @@ namespace DshSelectionTranslate
             {
                 if (e.KeyCode == Keys.Escape)
                 {
-                    StopSpeech();
-                    Hide();
+                    Dismiss();
                 }
             };
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            e.Graphics.DrawRectangle(SystemPens.ControlDark, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
+            e.Graphics.DrawLine(SystemPens.ControlLight, 12, 37, ClientSize.Width - 12, 37);
+            e.Graphics.DrawLine(SystemPens.ControlLight, 12, 183, ClientSize.Width - 12, 183);
+        }
+
+        public void Dismiss()
+        {
+            if (!Visible) return;
+            translationId++;
+            StopSpeech();
+            Hide();
         }
 
         public void SyncFromPreferences()
@@ -933,23 +1037,33 @@ namespace DshSelectionTranslate
             SyncFromPreferences();
             currentSource = text ?? "";
             lastTranslationLanguage = null;
-            resultBox.Text = "";
-            StartTranslation(currentSource);
+            ShowLoading();
             PositionNear(anchor);
             Show();
-            Activate();
-            BringToFront();
+            if (!Native.SetWindowPos(Handle, Native.Topmost, 0, 0, 0, 0, Native.ShowTopmostWithoutActivation))
+                Log.Write("popup z-order update failed: " + Marshal.GetLastWin32Error());
+            Refresh(); // Paint the loading state before even a fast bridge response can replace it.
+            Log.Write("translation popup visible=" + Visible + " bounds=" + Bounds);
+            StartTranslation(currentSource);
         }
 
         private void PositionNear(Point anchor)
         {
             Rectangle area = Screen.FromPoint(anchor).WorkingArea;
-            int x = anchor.X;
+            int x = anchor.X + 12;
             int y = anchor.Y + 18;
+            if (x + Width > area.Right - 8) x = anchor.X - Width - 12;
             if (y + Height > area.Bottom - 8) y = anchor.Y - Height - 18;
             x = Math.Max(area.Left + 8, Math.Min(x, area.Right - Width - 8));
             y = Math.Max(area.Top + 8, Math.Min(y, area.Bottom - Height - 8));
             Location = new Point(x, y);
+        }
+
+        private void ShowLoading()
+        {
+            resultBox.Text = "正在翻译…";
+            statusLabel.Text = "";
+            copyButton.Enabled = false;
         }
 
         private void StartTranslation(string text)
@@ -958,8 +1072,7 @@ namespace DshSelectionTranslate
             translationId++;
             int id = translationId;
             lastTranslationLanguage = null;
-            resultBox.Text = "";
-            statusLabel.Text = "正在翻译…";
+            ShowLoading();
             string target = SelectedLanguage();
             Bridge.Translate(text, target, delegate(TranslationReply reply, string error)
             {
@@ -968,13 +1081,14 @@ namespace DshSelectionTranslate
                     if (id != translationId) return;
                     if (error != null)
                     {
-                        resultBox.Text = "";
-                        statusLabel.Text = error;
+                        resultBox.Text = "翻译失败：" + error;
+                        statusLabel.Text = "重新划词可重试";
                         Log.Write("translation failed: " + error);
                         return;
                     }
                     string translation = reply.Translation ?? "";
                     resultBox.Text = translation;
+                    copyButton.Enabled = translation.Length > 0;
                     lastTranslationLanguage = reply.TargetLanguage ?? target;
                     string engine = string.IsNullOrEmpty(reply.Engine) ? "deepseek" : reply.Engine;
                     string model = string.IsNullOrEmpty(reply.Model) ? "" : " · " + reply.Model;
@@ -1005,7 +1119,7 @@ namespace DshSelectionTranslate
                 string selected = resultBox.SelectedText;
                 if (!string.IsNullOrEmpty(selected) && selected.Trim().Length > 0) return selected;
             }
-            string translation = resultBox.Text;
+            string translation = copyButton.Enabled ? resultBox.Text : "";
             if (lastTranslationLanguage == "en" && !string.IsNullOrEmpty(translation) &&
                 translation.Trim().Length > 0)
             {
@@ -1258,8 +1372,7 @@ namespace DshSelectionTranslate
             if (!AllowClose)
             {
                 e.Cancel = true;
-                StopSpeech();
-                Hide();
+                Dismiss();
                 return;
             }
             StopSpeech();
@@ -1274,20 +1387,22 @@ namespace DshSelectionTranslate
         private NotifyIcon tray;
         private ContextMenuStrip trayMenu;
         private ToolStripMenuItem autoItem;
+        private ToolStripMenuItem clickItem;
         private IntPtr hook = IntPtr.Zero;
         private Native.LowLevelMouseProc hookProc;
         private System.Windows.Forms.Timer captureTimer;
         private bool mouseDown;
+        private bool triggerDown;
         private Point mouseDownPoint;
         private bool hasLastClick;
         private DateTime lastClickAt = DateTime.MinValue;
         private Point lastClickPoint;
         private Point pendingAnchor;
+        private IntPtr pendingWindow;
+        private SelectionCapture selectionCapture;
+        private int gestureId;
         private string latestText;
         private Point latestAnchor;
-        private string lastSelection = "";
-        private DateTime lastSelectionAt = DateTime.MinValue;
-        private bool busy;
         private bool disposed;
 
         public void Start()
@@ -1299,22 +1414,21 @@ namespace DshSelectionTranslate
             panel.Icon = AppIcon.Get();
 
             trayMenu = new ContextMenuStrip();
-            autoItem = new ToolStripMenuItem("划词即译");
-            autoItem.CheckOnClick = true;
-            autoItem.Checked = Preferences.Automatic;
-            autoItem.Click += delegate
-            {
-                Preferences.Automatic = autoItem.Checked;
-                Preferences.Save();
-                panel.SetAutomaticFromMenu(Preferences.Automatic);
-                if (!Preferences.Automatic) floating.Hide();
-            };
+            autoItem = new ToolStripMenuItem("划词即译（自动）");
+            autoItem.Click += delegate { SetMode(true); };
+            clickItem = new ToolStripMenuItem("点击译图标（手动）");
+            clickItem.Click += delegate { SetMode(false); };
             trayMenu.Items.Add(autoItem);
+            trayMenu.Items.Add(clickItem);
             trayMenu.Items.Add(new ToolStripSeparator());
             ToolStripMenuItem exitItem = new ToolStripMenuItem("退出");
             exitItem.Click += delegate { Quit(); };
             trayMenu.Items.Add(exitItem);
-            trayMenu.Opening += delegate { autoItem.Checked = Preferences.Automatic; };
+            trayMenu.Opening += delegate
+            {
+                autoItem.Checked = Preferences.Automatic;
+                clickItem.Checked = !Preferences.Automatic;
+            };
 
             tray = new NotifyIcon();
             tray.Icon = AppIcon.Get();
@@ -1325,6 +1439,7 @@ namespace DshSelectionTranslate
             captureTimer = new System.Windows.Forms.Timer();
             captureTimer.Interval = 140;
             captureTimer.Tick += OnCaptureTimer;
+            selectionCapture = new SelectionCapture();
 
             hookProc = new Native.LowLevelMouseProc(MouseHook);
             hook = Native.SetWindowsHookEx(
@@ -1336,7 +1451,15 @@ namespace DshSelectionTranslate
             {
                 Log.Write("SetWindowsHookEx failed: " + Marshal.GetLastWin32Error());
             }
-            Log.Write("started pid=" + Process.GetCurrentProcess().Id);
+            Log.Write("started pid=" + Process.GetCurrentProcess().Id + " hook=" + (hook != IntPtr.Zero) + " automatic=" + Preferences.Automatic);
+        }
+
+        private void SetMode(bool automatic)
+        {
+            Preferences.Automatic = automatic;
+            Preferences.Save();
+            panel.SetAutomaticFromMenu(automatic);
+            floating.Hide();
         }
 
         private IntPtr MouseHook(int nCode, IntPtr wParam, IntPtr lParam)
@@ -1351,6 +1474,7 @@ namespace DshSelectionTranslate
                         Native.MSLLHOOKSTRUCT info = (Native.MSLLHOOKSTRUCT)Marshal.PtrToStructure(
                             lParam, typeof(Native.MSLLHOOKSTRUCT));
                         Point point = new Point(info.pt.X, info.pt.Y);
+                        if (HandleTriggerMouse(message, point)) return new IntPtr(1);
                         HandleMouse(message, point);
                     }
                 }
@@ -1362,17 +1486,55 @@ namespace DshSelectionTranslate
             return Native.CallNextHookEx(hook, nCode, wParam, lParam);
         }
 
+        private bool HandleTriggerMouse(int message, Point point)
+        {
+            if (message == Native.WM_LBUTTONDOWN)
+            {
+                triggerDown = !string.IsNullOrEmpty(latestText) && floating.ContainsPhysicalPoint(point);
+                if (!triggerDown) return false;
+                mouseDown = false;
+                hasLastClick = false;
+                gestureId++;
+                captureTimer.Stop();
+                return true;
+            }
+
+            if (message != Native.WM_LBUTTONUP || !triggerDown) return false;
+            triggerDown = false;
+            if (floating.ContainsPhysicalPoint(point))
+            {
+                int clickGesture = gestureId;
+                Program.UiAnchor.BeginInvoke((Action)delegate
+                {
+                    if (!disposed && clickGesture == gestureId) OnFloatingClicked(floating, EventArgs.Empty);
+                });
+            }
+            return true;
+        }
+
         private void HandleMouse(int message, Point point)
         {
             if (message == Native.WM_LBUTTONDOWN)
             {
                 mouseDown = false;
+                gestureId++;
                 if (captureTimer.Enabled) captureTimer.Stop();
-                if (floating.Visible && !floating.Bounds.Contains(point)) floating.Hide();
                 if (Native.PointIsOurs(point.X, point.Y))
                 {
                     hasLastClick = false;
                     return;
+                }
+                if (floating.Visible || panel.Visible)
+                {
+                    int outsideGesture = gestureId;
+                    latestText = null;
+                    // Do not stop speech or manipulate windows inside the low-level hook.
+                    Program.UiAnchor.BeginInvoke((Action)delegate
+                    {
+                        if (disposed || outsideGesture != gestureId) return;
+                        floating.Hide();
+                        panel.Dismiss();
+                    });
                 }
                 mouseDown = true;
                 mouseDownPoint = point;
@@ -1412,7 +1574,9 @@ namespace DshSelectionTranslate
             }
             if (drag || doubleClick)
             {
-                pendingAnchor = point;
+                // WinForms positioning uses the desktop coordinates for this thread's DPI context.
+                pendingAnchor = Cursor.Position;
+                pendingWindow = Native.GetForegroundWindow();
                 captureTimer.Stop();
                 captureTimer.Interval = 150;
                 captureTimer.Start();
@@ -1421,13 +1585,17 @@ namespace DshSelectionTranslate
 
         private void OnCaptureTimer(object sender, EventArgs e)
         {
+            // A previous copy may still need to restore the clipboard. Keep only the latest gesture.
+            if (selectionCapture.IsPending) return;
             captureTimer.Stop();
-            if (busy) return;
-            busy = true;
             try
             {
+                IntPtr source = pendingWindow;
+                Point anchor = pendingAnchor;
+                int id = gestureId;
+                if (source == IntPtr.Zero || Native.GetForegroundWindow() != source) return;
                 uint foregroundPid = 0;
-                Native.GetWindowThreadProcessId(Native.GetForegroundWindow(), out foregroundPid);
+                Native.GetWindowThreadProcessId(source, out foregroundPid);
                 if (foregroundPid == (uint)Process.GetCurrentProcess().Id) return;
                 if (IsTerminalProcess(foregroundPid))
                 {
@@ -1435,34 +1603,21 @@ namespace DshSelectionTranslate
                     return;
                 }
 
-                string text = SelectionCapture.CaptureCopy();
-                if (text == null) return;
-                text = text.Trim();
-                if (text.Length < 2) return;
-                if (text == lastSelection && (DateTime.UtcNow - lastSelectionAt).TotalSeconds < 1.5) return;
-
-                lastSelection = text;
-                lastSelectionAt = DateTime.UtcNow;
-                latestText = text;
-                latestAnchor = pendingAnchor;
-                Log.Write("selection chars=" + text.Length + " automatic=" + Preferences.Automatic);
-                if (Preferences.Automatic)
+                selectionCapture.Start(delegate(string text)
                 {
-                    floating.Hide();
-                    panel.Present(text, pendingAnchor);
-                }
-                else
-                {
-                    floating.ShowNear(pendingAnchor);
-                }
+                    if (id != gestureId || Native.GetForegroundWindow() != source || text == null) return;
+                    text = text.Trim();
+                    if (text.Length < 2) return;
+                    latestText = text;
+                    latestAnchor = anchor;
+                    Log.Write("selection chars=" + text.Length + " automatic=" + Preferences.Automatic);
+                    if (Preferences.Automatic) panel.Present(text, anchor);
+                    else floating.ShowNear(anchor);
+                });
             }
             catch (Exception error)
             {
                 Log.Write("capture error: " + error);
-            }
-            finally
-            {
-                busy = false;
             }
         }
 
@@ -1490,8 +1645,10 @@ namespace DshSelectionTranslate
 
         private void OnFloatingClicked(object sender, EventArgs e)
         {
+            if (!floating.Visible || string.IsNullOrEmpty(latestText)) return;
+            Log.Write("manual translate clicked chars=" + latestText.Length);
             floating.Hide();
-            if (!string.IsNullOrEmpty(latestText)) panel.Present(latestText, latestAnchor);
+            panel.Present(latestText, latestAnchor);
         }
 
         public void Quit()
@@ -1517,6 +1674,7 @@ namespace DshSelectionTranslate
                     captureTimer.Stop();
                     captureTimer.Dispose();
                 }
+                if (selectionCapture != null) selectionCapture.Dispose();
             }
             catch { }
             try

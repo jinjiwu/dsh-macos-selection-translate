@@ -3,6 +3,7 @@
 # Usage (from PowerShell):
 #   powershell -ExecutionPolicy Bypass -File windows\build-app.ps1
 #   powershell -ExecutionPolicy Bypass -File windows\build-app.ps1 -NoKill
+#   powershell -ExecutionPolicy Bypass -File windows\build-app.ps1 -BuildOnly
 #
 # The helper is a small .NET Framework WinForms app, built with the C#
 # compiler that ships with Windows. It uses Windows' own System.Speech voices
@@ -10,7 +11,8 @@
 
 [CmdletBinding()]
 param(
-    [switch]$NoKill
+    [switch]$NoKill,
+    [switch]$BuildOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -77,6 +79,11 @@ Write-Host 'Compiling DSHSelectionTranslate.exe ...'
 & $csc @compilerArgs
 if ($LASTEXITCODE -ne 0) {
     throw "Compilation failed (csc exit code $LASTEXITCODE)."
+}
+
+if ($BuildOnly) {
+    Write-Host "Built: $output"
+    return
 }
 
 $destinationDirectory = Join-Path $env:LOCALAPPDATA 'DSH\SelectionTranslate'
