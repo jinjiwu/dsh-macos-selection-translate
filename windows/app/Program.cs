@@ -290,6 +290,29 @@ namespace DshSelectionTranslate
         }
 
         [StructLayout(LayoutKind.Sequential)]
+        private struct COMBOBOXINFO
+        {
+            public int Size;
+            public RECT Item;
+            public RECT Button;
+            public int ButtonState;
+            public IntPtr Combo;
+            public IntPtr Edit;
+            public IntPtr List;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern bool GetComboBoxInfo(IntPtr combo, ref COMBOBOXINFO info);
+
+        public static bool ComboListContains(ComboBox combo, Point point)
+        {
+            if (!combo.IsHandleCreated || !combo.DroppedDown) return false;
+            COMBOBOXINFO info = new COMBOBOXINFO { Size = Marshal.SizeOf(typeof(COMBOBOXINFO)) };
+            return GetComboBoxInfo(combo.Handle, ref info) && info.List != IntPtr.Zero &&
+                   PhysicalWindowBounds(info.List).Contains(point);
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
         public struct MSLLHOOKSTRUCT
         {
             public POINT pt;
@@ -763,7 +786,7 @@ namespace DshSelectionTranslate
                    (point.Y >= area.Top + insetY && point.Y < area.Bottom - insetY);
         }
 
-        private static Region RoundedRegion(Rectangle bounds, int radius)
+        internal static Region RoundedRegion(Rectangle bounds, int radius)
         {
             using (GraphicsPath path = new GraphicsPath())
             {
@@ -805,6 +828,13 @@ namespace DshSelectionTranslate
         private readonly Button copyButton = new Button();
         private readonly Button speakButton = new Button();
         private readonly Button dismissButton = new Button();
+        private readonly Label resultHeading = new Label();
+        private readonly Panel resultCard = new Panel();
+
+        private static readonly Color CardInk = Color.FromArgb(22, 35, 58);
+        private static readonly Color CardMuted = Color.FromArgb(76, 94, 122);
+        private static readonly Color CardSurface = Color.FromArgb(241, 245, 251);
+        private static readonly Color CardAccent = Color.FromArgb(36, 83, 206);
 
         private string currentSource = "";
         private string lastTranslationLanguage;
@@ -841,32 +871,34 @@ namespace DshSelectionTranslate
             MinimizeBox = false;
             MaximizeBox = false;
             KeyPreview = true;
-            Font = new Font("Microsoft YaHei UI", 9F);
+            AutoScaleMode = AutoScaleMode.None;
+            Font = new Font("Microsoft YaHei UI", 11F);
             BackColor = SystemColors.Window;
-            ClientSize = new Size(420, 232);
+            ForeColor = SystemInformation.HighContrast ? SystemColors.WindowText : CardInk;
+            DoubleBuffered = true;
+            ClientSize = new Size(532, 352);
+            Region = FloatingButtonForm.RoundedRegion(ClientRectangle, 14);
             try { Icon = AppIcon.Get(); } catch { }
 
             Label title = new Label();
             title.Text = "划词翻译";
-            title.Font = new Font(Font, FontStyle.Bold);
-            title.Location = new Point(12, 9);
-            title.Size = new Size(80, 26);
+            title.Font = new Font(Font.FontFamily, 15F, FontStyle.Bold);
+            title.Location = new Point(20, 14);
+            title.Size = new Size(146, 34);
             title.TextAlign = ContentAlignment.MiddleLeft;
 
             dismissButton.Text = "×";
             dismissButton.AccessibleName = "关闭翻译浮窗";
-            dismissButton.Location = new Point(380, 9);
-            dismissButton.Size = new Size(28, 26);
-            dismissButton.FlatStyle = FlatStyle.Flat;
-            dismissButton.FlatAppearance.BorderSize = 0;
+            dismissButton.Font = new Font("Segoe UI", 15F);
+            dismissButton.Bounds = new Rectangle(476, 14, 36, 34);
+            StyleButton(dismissButton, false);
             dismissButton.Click += delegate { Dismiss(); };
 
             modeCombo.DropDownStyle = ComboBoxStyle.DropDownList;
             modeCombo.Items.Add("划词即译");
             modeCombo.Items.Add("点击图标");
             modeCombo.AccessibleName = "触发方式";
-            modeCombo.Location = new Point(94, 10);
-            modeCombo.Size = new Size(100, 26);
+            modeCombo.SetBounds(354, 17, 112, 30);
 
             languageCombo.DropDownStyle = ComboBoxStyle.DropDownList;
             languageCombo.Items.Add(new Choice("自动判断", "auto"));
@@ -875,62 +907,84 @@ namespace DshSelectionTranslate
             languageCombo.Items.Add(new Choice("日本語", "ja"));
             languageCombo.Items.Add(new Choice("한국어", "ko"));
             languageCombo.AccessibleName = "目标语言";
-            languageCombo.Location = new Point(262, 10);
-            languageCombo.Size = new Size(112, 26);
+            languageCombo.SetBounds(382, 65, 112, 30);
+            Label languageLabel = new Label();
+            languageLabel.Text = "目标语言";
+            languageLabel.TextAlign = ContentAlignment.MiddleRight;
+            languageLabel.Bounds = new Rectangle(276, 7, 78, 30);
+            languageLabel.ForeColor = SystemInformation.HighContrast ? ForeColor : CardMuted;
 
             copyButton.Text = "复制";
             copyButton.Enabled = false;
-            copyButton.Location = new Point(346, 191);
-            copyButton.Size = new Size(62, 26);
+            copyButton.Bounds = new Rectangle(428, 297, 84, 36);
+            StyleButton(copyButton, true);
 
             Label engineLabel = new Label();
             engineLabel.Text = "朗读语音";
             engineLabel.AutoSize = false;
-            engineLabel.Location = new Point(12, 193);
-            engineLabel.Size = new Size(62, 24);
+            engineLabel.SetBounds(20, 297, 69, 36);
             engineLabel.TextAlign = ContentAlignment.MiddleLeft;
+            engineLabel.ForeColor = SystemInformation.HighContrast ? ForeColor : CardMuted;
 
             engineCombo.DropDownStyle = ComboBoxStyle.DropDownList;
             engineCombo.Items.Add(new Choice("DeepSeek 语音", "deepseek"));
             engineCombo.Items.Add(new Choice("系统语音", "system"));
             engineCombo.AccessibleName = "朗读语音";
-            engineCombo.Location = new Point(78, 192);
-            engineCombo.Size = new Size(126, 26);
+            engineCombo.SetBounds(94, 301, 148, 32);
 
             speakButton.Text = "朗读";
-            speakButton.Location = new Point(260, 190);
-            speakButton.Size = new Size(78, 28);
+            speakButton.Bounds = new Rectangle(334, 297, 84, 36);
+            StyleButton(speakButton, false);
+
+            resultCard.Bounds = new Rectangle(20, 58, 492, 222);
+            resultCard.Region = FloatingButtonForm.RoundedRegion(resultCard.ClientRectangle, 10);
+            resultCard.BackColor = SystemInformation.HighContrast ? SystemColors.Control : CardSurface;
+            resultHeading.Text = "译文";
+            resultHeading.Font = new Font(Font, FontStyle.Bold);
+            resultHeading.Bounds = new Rectangle(16, 7, 120, 30);
+            resultHeading.TextAlign = ContentAlignment.MiddleLeft;
 
             resultBox.Multiline = true;
             resultBox.ReadOnly = true;
             resultBox.WordWrap = true;
             resultBox.ScrollBars = ScrollBars.Vertical;
-            resultBox.BackColor = SystemColors.Window;
+            resultBox.BackColor = resultCard.BackColor;
+            resultBox.ForeColor = ForeColor;
             resultBox.AccessibleName = "译文";
             resultBox.BorderStyle = BorderStyle.None;
             resultBox.HideSelection = false;
-            resultBox.Location = new Point(12, 45);
-            resultBox.Size = new Size(ClientSize.Width - 24, 108);
-            resultBox.Font = new Font("Microsoft YaHei UI", 10.5F);
+            resultBox.SetBounds(16, 48, 460, 139);
+            resultBox.Font = new Font(Font.FontFamily, 16F);
 
             statusLabel.Text = "";
             statusLabel.AutoSize = false;
             statusLabel.AutoEllipsis = true;
             statusLabel.TextAlign = ContentAlignment.MiddleLeft;
-            statusLabel.Location = new Point(12, 159);
-            statusLabel.Size = new Size(ClientSize.Width - 24, 18);
-            statusLabel.ForeColor = SystemColors.GrayText;
+            statusLabel.SetBounds(16, 190, 460, 24);
+            statusLabel.ForeColor = SystemInformation.HighContrast ? ForeColor : CardMuted;
+
+            resultCard.Controls.Add(resultHeading);
+            resultCard.Controls.Add(languageLabel);
+            resultCard.Controls.Add(resultBox);
+            resultCard.Controls.Add(statusLabel);
+
+            modeCombo.TabIndex = 0;
+            languageCombo.TabIndex = 1;
+            resultCard.TabIndex = 2;
+            engineCombo.TabIndex = 3;
+            speakButton.TabIndex = 4;
+            copyButton.TabIndex = 5;
+            dismissButton.TabIndex = 6;
 
             Controls.Add(title);
             Controls.Add(dismissButton);
             Controls.Add(modeCombo);
             Controls.Add(languageCombo);
+            Controls.Add(resultCard);
             Controls.Add(copyButton);
             Controls.Add(engineLabel);
             Controls.Add(engineCombo);
             Controls.Add(speakButton);
-            Controls.Add(resultBox);
-            Controls.Add(statusLabel);
 
             SyncFromPreferences();
             loading = false;
@@ -964,19 +1018,38 @@ namespace DshSelectionTranslate
             FormClosing += OnFormClosing;
             KeyDown += delegate(object sender, KeyEventArgs e)
             {
-                if (e.KeyCode == Keys.Escape)
+                if (e.KeyCode == Keys.Escape && !modeCombo.DroppedDown && !languageCombo.DroppedDown && !engineCombo.DroppedDown)
                 {
                     Dismiss();
                 }
             };
         }
 
-        protected override void OnPaint(PaintEventArgs e)
+        private static void StyleButton(Button button, bool primary)
         {
-            base.OnPaint(e);
-            e.Graphics.DrawRectangle(SystemPens.ControlDark, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
-            e.Graphics.DrawLine(SystemPens.ControlLight, 12, 37, ClientSize.Width - 12, 37);
-            e.Graphics.DrawLine(SystemPens.ControlLight, 12, 183, ClientSize.Width - 12, 183);
+            if (SystemInformation.HighContrast) return;
+            button.FlatStyle = FlatStyle.Flat;
+            button.FlatAppearance.BorderSize = 0;
+            button.UseVisualStyleBackColor = false;
+            button.BackColor = primary && button.Enabled ? CardAccent : CardSurface;
+            button.ForeColor = primary && button.Enabled ? Color.White : CardInk;
+            button.FlatAppearance.MouseOverBackColor = primary ? Color.FromArgb(29, 68, 175) : Color.FromArgb(223, 232, 247);
+            button.Cursor = Cursors.Hand;
+            if (primary) button.EnabledChanged += delegate
+            {
+                button.BackColor = button.Enabled ? CardAccent : CardSurface;
+                button.ForeColor = button.Enabled ? Color.White : CardInk;
+            };
+        }
+
+        public bool ContainsPhysicalPoint(Point point)
+        {
+            if (!Visible || !IsHandleCreated) return false;
+            // ComboBox lists are separate native windows, and may open below the card.
+            return Native.PhysicalWindowBounds(Handle).Contains(point) ||
+                   Native.ComboListContains(modeCombo, point) ||
+                   Native.ComboListContains(languageCombo, point) ||
+                   Native.ComboListContains(engineCombo, point);
         }
 
         public void Dismiss()
@@ -1519,7 +1592,7 @@ namespace DshSelectionTranslate
                 mouseDown = false;
                 gestureId++;
                 if (captureTimer.Enabled) captureTimer.Stop();
-                if (Native.PointIsOurs(point.X, point.Y))
+                if (panel.ContainsPhysicalPoint(point) || Native.PointIsOurs(point.X, point.Y))
                 {
                     hasLastClick = false;
                     return;
@@ -1543,7 +1616,7 @@ namespace DshSelectionTranslate
 
             if (message != Native.WM_LBUTTONUP || !mouseDown) return;
             mouseDown = false;
-            if (Native.PointIsOurs(point.X, point.Y)) return;
+            if (panel.ContainsPhysicalPoint(point) || Native.PointIsOurs(point.X, point.Y)) return;
 
             int dx = point.X - mouseDownPoint.X;
             int dy = point.Y - mouseDownPoint.Y;
